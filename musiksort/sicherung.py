@@ -1,7 +1,7 @@
 """Tägliche, konsistente Sicherung der Datenbank (Bewertungen = deine eigentliche Arbeit).
 
 Nutzt die SQLite-Backup-Schnittstelle (auch während App und Analyse schreiben),
-behält die letzten 7 Tage. Die Kopien liegen neben der DB; eine Sicherung des Rechners
+behält die letzten 3 Tage (das NAS holt montags ohnehin den ganzen Stand). Die Kopien liegen neben der DB; eine Sicherung des Rechners
 erfasst sie dann als ruhende Dateien.
 
   python -m musiksort.sicherung
@@ -11,7 +11,7 @@ import sqlite3
 
 from . import config
 
-BEHALTEN = 7
+BEHALTEN = 3
 
 
 def sichern(ziel_ordner=None, behalten=BEHALTEN):
@@ -32,6 +32,8 @@ def sichern(ziel_ordner=None, behalten=BEHALTEN):
     tmp.replace(ziel)
     for alt in sorted(ziel_ordner.glob("musik-*.db"))[:-behalten]:
         alt.unlink()
+        for rest in (alt.with_name(alt.name + "-shm"), alt.with_name(alt.name + "-wal")):
+            rest.unlink(missing_ok=True)
     return ziel
 
 

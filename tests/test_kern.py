@@ -63,7 +63,7 @@ def test_ausschluss_auch_tiefer(monkeypatch):
     assert not config.ausgeschlossen("Archiv/x/geraeuscheX/a.mp3")
 
 
-def test_sicherung_behaelt_sieben(tmp_path, monkeypatch):
+def test_sicherung_behaelt_drei(tmp_path, monkeypatch):
     from musiksort import db, sicherung
     monkeypatch.setattr(config, "DB_PFAD", tmp_path / "musik.db")
     c = db.verbinden()
@@ -76,7 +76,7 @@ def test_sicherung_behaelt_sieben(tmp_path, monkeypatch):
     ziel = sicherung.sichern(ordner)
     import sqlite3
     assert sqlite3.connect(ziel).execute("SELECT name FROM genres").fetchone()[0] == "Techno"
-    assert len(list(ordner.glob("musik-*.db"))) == 7
+    assert len(list(ordner.glob("musik-*.db"))) == 3
 
 
 def test_bewertungen_export_enthaelt_eigene_arbeit(tmp_path, monkeypatch):
