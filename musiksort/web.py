@@ -429,6 +429,100 @@ def api_ueberspringen(u: Ueberspringen):
     return {"ok": True, "rueck_id": rid}
 
 
+# ---- Stapel prüfen: ~20 Lieder, die das Modell in dieselbe Familie legt; du tippst nur die falschen an
+
+@app.get("/api/stapel")
+def api_stapel_uebersicht():
+    c = con()
+    pfade = _genre_pfade(c)
+    namen = dict(c.execute("SELECT id, name FROM genres").fetchall())
+    teil, eltern = lernen._baum(c)
+    fam = lernen.stapel_uebersicht(c)
+    wurzel = {}
+    for f in fam:
+        a = f["id"]
+        while eltern.get(a) is not None:
+            a = eltern[a]
+        wurzel[f["id"]] = a
+    fam.sort(key=lambda f: (namen.get(wurzel[f["id"]], "").lower(), namen.get(f["id"], "").lower()))
+    return {"familien": [{**f, "name": namen.get(f["id"]), "pfad": pfade.get(f["id"]), "obergenre": wurzel[f["id"]]}
+                         for f in fam],
+            "obergenres": [{"id": g, "name": namen[g]} for g in sorted(namen, key=lambda g: namen[g].lower())
+                           if eltern.get(g) is None]}
+
+
+@app.get("/api/stapel/{fid}")
+def api_stapel(fid: int):
+    c = con()
+    if not c.execute("SELECT 1 FROM genres WHERE id=?", (fid,)).fetchone():
+        raise HTTPException(404, "Familie gibt es nicht (mehr)")
+    s = lernen.stapel(c, fid)
+    pfade = _genre_pfade(c)
+    lieder = []
+    for x in s["lieder"]:
+        lied = _lied(c, x["lied_id"])
+        if lied:
+            lieder.append({**x, "lied": lied, "stil": pfade.get(x["genre_id"], "").rsplit(" › ", 1)[-1]})
+    return {**s, "lieder": lieder, "pfad": pfade.get(fid)}
+
+
+class StapelLied(BaseModel):
+    lied_id: int
+    ok: bool
+    genre_id: Optional[int] = None   # falsch: wohin stattdessen (fehlt = weiß nicht → später wieder)
+
+
+class StapelAntwort(BaseModel):
+    modus: str = Field(pattern="^(pruefen|belegen)$")
+    lieder: list[StapelLied] = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/stapel/{fid}")
+def api_stapel_speichern(fid: int, a: StapelAntwort):
+    """Richtige → Bewertung „diese Familie“ (Stil offen), falsche → das gewählte Genre, „weiß nicht“ → später.
+    Im Modus „pruefen“ zählt jedes beantwortete Lied zusätzlich als Stichprobe für die Familie."""
+    c = con()
+    with lernen.sperre():
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM genres WHERE id=?", (fid,)).fetchone():
+            c.rollback()
+            raise HTTPException(409, "Familie gibt es nicht mehr. Bitte neu laden.")
+        da = {r[0] for r in c.execute("SELECT id FROM genres")}
+        ids = [x.lied_id for x in a.lieder]
+        bekannt = {r[0] for r in c.execute(f"SELECT id FROM lieder WHERE id IN ({','.join('?' * len(ids))})", ids)}
+        if bekannt != set(ids) or len(set(ids)) != len(ids):
+            c.rollback()
+            raise HTTPException(404, "Lied unbekannt")
+        if any(not x.ok and x.genre_id is not None and x.genre_id not in da for x in a.lieder):
+            c.rollback()
+            raise HTTPException(409, "Ein Genre gibt es nicht mehr. Bitte neu wählen.")
+        jetzt = db.jetzt()
+        rueck, richtig, falsch, offen = [], 0, 0, 0
+        for x in a.lieder:
+            vorher = _vorher(c, x.lied_id)
+            ziel = fid if x.ok else x.genre_id
+            if ziel is None:   # weiß nicht: wie „Später“
+                c.execute("INSERT INTO uebersprungen(lied_id, ts) VALUES (?,?) ON CONFLICT(lied_id) "
+                          "DO UPDATE SET ts=excluded.ts, anzahl=anzahl+1", (x.lied_id, jetzt))
+                rueck.append(_merken(c, x.lied_id, "uebersprungen", vorher))
+                offen += 1
+                continue
+            c.execute("DELETE FROM etiketten WHERE lied_id=?", (x.lied_id,))
+            c.execute("INSERT INTO etiketten VALUES (?,?,1,'stapel',?)", (x.lied_id, ziel, jetzt))
+            sp_id = None
+            if a.modus == "pruefen":
+                sp_id = c.execute("INSERT INTO stichproben(lied_id, vorhergesagt, gewaehlt, ts) VALUES (?,?,?,?)",
+                                  (x.lied_id, fid, ziel, jetzt)).lastrowid
+            c.execute("DELETE FROM uebersprungen WHERE lied_id=?", (x.lied_id,))
+            rueck.append(_merken(c, x.lied_id, "bewertet", vorher, sp_id))
+            richtig += x.ok
+            falsch += not x.ok
+        c.commit()
+    if richtig or falsch:
+        lernen.trainieren_im_hintergrund()
+    return {"ok": True, "rueck_ids": rueck, "richtig": richtig, "falsch": falsch, "offen": offen}
+
+
 @app.get("/api/aehnliche/{lid}")
 def api_aehnliche(lid: int, n: int = Query(20, ge=1, le=50)):
     c = con()

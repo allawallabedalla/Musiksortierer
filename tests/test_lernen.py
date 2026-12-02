@@ -531,3 +531,50 @@ def test_fokus_zeigt_nur_lieder_aus_dem_bereich(con):
     assert all(vorh[k["lied_id"]] in (gids[0], gids[1]) for k in karten)
     lernen.fokus_setzen(con, None)
     assert lernen.fokus_lesen(con) is None
+
+
+def test_familie_von_ebene_unter_dem_obergenre():
+    """Electronic → House → Deep House: Familie House; Hip Hop → Gangsta (ohne Unter-Genres): Familie Hip Hop."""
+    eltern = {1: None, 2: 1, 3: 2, 4: 2, 5: None, 6: 5, 7: 1}
+    teil = {1: {1, 2, 3, 4, 7}, 2: {2, 3, 4}, 3: {3}, 4: {4}, 5: {5, 6}, 6: {6}, 7: {7}}
+    f = lernen.familie_von(teil, eltern)
+    assert f[3] == f[4] == f[2] == 2 and f[6] == f[5] == 5 and f[7] == 1 and f[1] == 1
+    assert lernen.familien(teil, eltern) == [2]
+
+
+def test_stapel_zieht_zufaellig_aus_der_familie_und_prueft_wenn_sie_sortiert(con, monkeypatch):
+    """Wolke 0 = Familie P (A/B nicht trennbar). Ohne Schwelle: Stapel „belegen“ aus ast_id=P. Mit Schwelle: „pruefen“
+    aus den grob in P einsortierten Liedern. Nie bewertete Lieder, je Kopienfamilie höchstens eines."""
+    wahr, gids = _wolken(con, n_pro=150)
+    g0, g1, g2 = gids
+    p = con.execute("INSERT INTO genres(name, eltern_id) VALUES ('P', ?)", (g0,)).lastrowid   # G0 → P → A/B
+    a = con.execute("INSERT INTO genres(name, eltern_id) VALUES ('A', ?)", (p,)).lastrowid
+    b = con.execute("INSERT INTO genres(name, eltern_id) VALUES ('B', ?)", (p,)).lastrowid
+    wolke = {w: [l for l, x in wahr.items() if x == w] for w in range(3)}
+    for i, lid in enumerate(wolke[0][:12]):
+        _bewerte(con, lid, a if i % 2 else b)
+    for w, g in ((1, g1), (2, g2)):
+        for lid in wolke[w][:12]:
+            _bewerte(con, lid, g)
+    con.commit()
+    lernen.trainieren(con, cv_erzwingen=True)
+    fam = dict(con.execute("SELECT lied_id, ast_id FROM vorhersagen").fetchall())
+    assert all(fam[l] == p for l in wolke[0][20:]) and all(fam[l] == g1 for l in wolke[1][20:])
+    assert lernen.familien(*lernen._baum(con)) == [p]
+    s = lernen.stapel(con, p, 20)
+    assert s["modus"] == "belegen" and len(s["lieder"]) == 20
+    ids = [x["lied_id"] for x in s["lieder"]]
+    assert all(wahr[l] == 0 for l in ids) and not set(ids) & set(wolke[0][:12])
+    # genug Belege: Familie bekommt eine Schwelle → Stapel prüfen die grob einsortierten
+    for i, lid in enumerate(wolke[0][12:80]):
+        _bewerte(con, lid, a if i % 2 else b)
+    for w, g in ((1, g1), (2, g2)):
+        for lid in wolke[w][12:40]:
+            _bewerte(con, lid, g)
+    con.commit()
+    lernen.trainieren(con, cv_erzwingen=True)
+    s = lernen.stapel(con, p, 20)
+    grob = {r[0] for r in con.execute("SELECT lied_id FROM vorhersagen WHERE ober_id=?", (p,))}
+    assert s["modus"] == "pruefen" and s["lieder"] and {x["lied_id"] for x in s["lieder"]} <= grob
+    ue = {x["id"]: x for x in lernen.stapel_uebersicht(con)}
+    assert ue[p]["modus"] == "pruefen" and ue[p]["kandidaten"] == len(grob) and ue[p]["bewertet"] == 80

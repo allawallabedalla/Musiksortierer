@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS etiketten (
     lied_id INTEGER NOT NULL REFERENCES lieder(id),
     genre_id INTEGER NOT NULL REFERENCES genres(id),
     haupt INTEGER NOT NULL DEFAULT 1,
-    quelle TEXT NOT NULL,       -- ich | stichprobe (Abgleich mit dem Modell: Tabelle stichproben)
+    quelle TEXT NOT NULL,       -- ich | stichprobe (Abgleich mit dem Modell: Tabelle stichproben) | stapel (Stapel prüfen)
     ts REAL NOT NULL,
     PRIMARY KEY (lied_id, genre_id)
 );
@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS vorhersagen (
     auto INTEGER NOT NULL DEFAULT 0,   -- 1 = sicher genug für automatisch
     ts REAL,
     ober_id INTEGER, ober_p REAL,      -- grob einsortiert: sicheres Obergenre, wenn das Unter-Genre unsicher ist
-    pruef_id INTEGER                   -- Genre (fein/grob), das die Stichproben widerlegt haben: wird weiter geprüft
+    pruef_id INTEGER,                  -- Genre (fein/grob), das die Stichproben widerlegt haben: wird weiter geprüft
+    ast_id INTEGER, ast_p REAL         -- Familie des wahrscheinlichsten Genres (Stapel prüfen) und ihre Wahrscheinlichkeit
 );
 
 CREATE TABLE IF NOT EXISTS modell_stand (
@@ -186,7 +187,8 @@ def _nachruesten(con):
     for spalte, typ in (("quote_roh", "REAL"), ("mindest", "REAL"), ("belegt", "INTEGER NOT NULL DEFAULT 0")):
         if spalte not in spalten:
             con.execute(f"ALTER TABLE modell_stand ADD COLUMN {spalte} {typ}")
-    for tabelle, neu in (("vorhersagen", (("ober_id", "INTEGER"), ("ober_p", "REAL"), ("pruef_id", "INTEGER"))),
+    for tabelle, neu in (("vorhersagen", (("ober_id", "INTEGER"), ("ober_p", "REAL"), ("pruef_id", "INTEGER"),
+                                          ("ast_id", "INTEGER"), ("ast_p", "REAL"))),
                          ("modell_stand", (("ober_schwelle", "REAL"), ("ober_quote", "REAL"), ("ober_n", "INTEGER"),
                                            ("ober_mindest", "REAL"), ("widerlegt", "INTEGER NOT NULL DEFAULT 0"),
                                            ("pruef_schwelle", "REAL"), ("pruef_ober_schwelle", "REAL")))):

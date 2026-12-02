@@ -516,3 +516,32 @@ def test_verlustfreie_formate_direkt_abspielbar(tmp_path, endung):
                     *(["-c:a", "alac"] if endung == ".m4a" else []), str(datei)], check=True)
     info = scan._ffprobe(str(datei))
     assert info["verlustfrei"] and info["codec"] in web.DIREKT
+
+
+def test_stapel_speichern_stichproben_und_rueckgaengig(umgebung):
+    """Richtig → Familie, falsch → gewähltes Genre, weiß nicht → später; im Prüf-Modus auch Stichproben.
+    Rückgängig stellt jedes Lied wieder her."""
+    client, con, lid, gid = umgebung
+    fam = con.execute("INSERT INTO genres(name, eltern_id) VALUES ('Fam', ?)", (gid,)).lastrowid
+    con.execute("INSERT INTO genres(name, eltern_id) VALUES ('Stil', ?)", (fam,))
+    anders = con.execute("INSERT INTO genres(name) VALUES ('Anders')").lastrowid
+    l2, l3 = (con.execute("INSERT INTO lieder(pfad, status) VALUES (?, 'analysiert')", (f"{n}.mp3",)).lastrowid for n in "xy")
+    con.commit()
+    ue = client.get("/api/stapel").json()
+    assert [f["id"] for f in ue["familien"]] == [fam] and ue["familien"][0]["obergenre"] == gid
+    assert {o["id"] for o in ue["obergenres"]} == {gid, anders}
+    antwort = {"modus": "pruefen", "lieder": [{"lied_id": lid, "ok": True}, {"lied_id": l2, "ok": False, "genre_id": anders},
+                                               {"lied_id": l3, "ok": False}]}
+    assert client.post(f"/api/stapel/{fam}", json={**antwort, "lieder": [{"lied_id": lid, "ok": False, "genre_id": 9999}]}).status_code == 409
+    r = client.post(f"/api/stapel/{fam}", json=antwort).json()
+    assert (r["richtig"], r["falsch"], r["offen"]) == (1, 1, 1)
+    assert dict(con.execute("SELECT lied_id, genre_id FROM etiketten").fetchall()) == {lid: fam, l2: anders}
+    assert sorted(map(tuple, con.execute("SELECT lied_id, vorhergesagt, gewaehlt FROM stichproben").fetchall())) == \
+        sorted([(lid, fam, fam), (l2, fam, anders)])
+    assert lernen._stichproben(con)[fam] == (1, 2)
+    assert [tuple(r) for r in con.execute("SELECT lied_id FROM uebersprungen")] == [(l3,)]
+    for rid in r["rueck_ids"]:
+        assert client.post("/api/rueckgaengig", json={"rueck_id": rid}).status_code == 200
+    assert con.execute("SELECT COUNT(*) FROM etiketten").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM stichproben").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM uebersprungen").fetchone()[0] == 0

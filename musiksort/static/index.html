@@ -151,6 +151,24 @@ select,input[type=text]{width:100%;min-height:44px;padding:10px;border-radius:10
 #lied.wechselt{opacity:.4;transition:opacity .12s}
 .leiste .los.speichert{opacity:.75;cursor:progress}
 button:disabled{opacity:.5}
+/* Stapel prüfen: ~20 Lieder einer Familie, nur die falschen antippen */
+.stapelleiste{position:sticky;top:env(safe-area-inset-top);z-index:5;display:flex;gap:8px;margin:0 -16px 12px;padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--linie)}
+.stapelleiste button{flex:1;min-width:0;height:52px;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:999px;font-size:15px;border:2px solid var(--rand);background:var(--karte);color:var(--text)}
+.stapelleiste .los{background:var(--akzent);color:var(--akzent-text);border-color:var(--akzent);flex:1.6;font-weight:700}
+.stapelleiste .zapp.an{border-color:var(--koralle);color:var(--koralle)}
+.famstatus{font-size:14px;color:var(--leise);margin-top:8px}
+.stapelzeile{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--linie)}
+.stapelzeile:first-of-type{border-top:0}
+.stapelzeile.spielt .stext b{color:var(--koralle)}
+.stext{flex:1;min-width:0;word-break:break-word}
+.stext .unter{font-size:14px}
+.falschknopf{flex:none;white-space:nowrap}
+.falschknopf.an{background:var(--koralle);border-color:var(--koralle);color:var(--koralle-text)}
+.stapellied.falsch .stext{opacity:.6}
+.stattdessen{padding:0 0 10px 54px}
+.stattdessen .chips{gap:6px}
+.stattdessen .chip{font-size:14px;padding:6px 12px}
+@media (max-width:600px){.stattdessen{padding-left:0}}
 /* Handy: nichts unter 14 px (Guideline G-09, Audit F-13) */
 @media (max-width:600px){.grund,details,.abschnitt,.ebene .titel2,.hinweis{font-size:14px}}
 </style>
@@ -158,6 +176,7 @@ button:disabled{opacity:.5}
 <body>
 <nav aria-label="Bereiche">
   <button data-seite="bewerten" class="an" aria-current="page"><i class="fa-regular fa-circle-play"></i>Bewerten</button>
+  <button data-seite="stapel"><i class="fa-regular fa-clone"></i>Stapel</button>
   <button data-seite="stand"><i class="fa-regular fa-chart-bar"></i>Stand</button>
   <button data-seite="genres"><i class="fa-regular fa-folder"></i>Genres</button>
   <button data-seite="duplikate"><i class="fa-regular fa-copy"></i>Duplikate</button>
@@ -182,6 +201,7 @@ button:disabled{opacity:.5}
 <main id="stand" class="versteckt"></main>
 <main id="genres" class="versteckt"></main>
 <main id="duplikate" class="versteckt"></main>
+<main id="stapel" class="versteckt"></main>
 
 
 <dialog id="neu" aria-labelledby="neuTitel">
@@ -958,7 +978,8 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   $("#leiste").classList.toggle("versteckt", seite !== "bewerten");
   // Ruhe beim Seitenwechsel: nichts spielt weiter
   audio.pause(); vorhoer.pause();
-  const laden = {stand: standZeigen, duplikate: dupZeigen, genres: genresZeigen, bewerten: genresLaden}[seite];
+  zappAus();
+  const laden = {stand: standZeigen, duplikate: dupZeigen, genres: genresZeigen, bewerten: genresLaden, stapel: stapelZeigen}[seite];
   laden().catch(e => melde(e.message));
 });
 
@@ -1216,6 +1237,141 @@ $("#fokus").onchange = async ev => {
   schlange = [];  // vorgeladene Lieder stammen noch aus dem alten Fokus
   einmal("weiter", weiter);
 };
+
+// ---- Stapel prüfen: ~20 Lieder, die das Modell in dieselbe Familie legt. Nur die falschen antippen, Rest stimmt.
+let stapelFam = null, stapelDaten = null, stapelUebersicht = null, stapelWahl = {}, stapelOffen = null;
+try { stapelFam = Number(localStorage.getItem("stapelFam")) || null; } catch (e) {}
+const liedName = l => l.interpret && l.titel ? `${l.interpret} – ${l.titel}` : l.dateiname;
+function famStatus(f) {
+  if (!f) return "";
+  if (f.modus === "pruefen") {
+    const fehlt = f.stichprobe_fehlt;
+    return f.sortiert ? `Sortiert selbst · Stichproben ${f.stichprobe_ok}/${f.stichprobe_n} richtig`
+      : f.widerlegt ? `Zu viele Fehler – wird weiter geprüft · ${f.stichprobe_ok}/${f.stichprobe_n} richtig`
+      : `Sortiert bald selbst · noch ${fehlt ?? "viele"} richtige Stichprobe${fehlt === 1 ? "" : "n"}`;
+  }
+  return `Sammelt Belege · ${zahl(f.bewertet)} bewertet`;
+}
+async function stapelZeigen(neuMischen) {
+  stapelUebersicht = await api("/api/stapel");
+  const fams = stapelUebersicht.familien;
+  if (!fams.length) { $("#stapel").innerHTML = '<div class="leer">Noch keine Familien: im Reiter Genres Stile unter eine Familie hängen (z. B. Electronic › House › Deep House).</div>'; return; }
+  if (!fams.some(f => f.id === stapelFam)) {
+    // zuerst die Familie mit den wenigsten Belegen, die noch Lieder hat
+    const mit = fams.filter(f => f.kandidaten >= 5);
+    stapelFam = (mit.sort((a, b) => (a.modus === "pruefen") - (b.modus === "pruefen") || a.bewertet - b.bewertet)[0] ?? fams[0]).id;
+  }
+  if (neuMischen || stapelDaten?.familie !== stapelFam) {
+    stapelDaten = await api(`/api/stapel/${stapelFam}`);
+    stapelWahl = {}; stapelOffen = null;
+  }
+  stapelZeichnen();
+}
+function stapelZeichnen() {
+  const fams = stapelUebersicht.familien, f = fams.find(x => x.id === stapelFam), d = stapelDaten;
+  const geschwister = fams.filter(x => x.obergenre === f.obergenre && x.id !== f.id);
+  const andere = stapelUebersicht.obergenres.filter(o => o.id !== f.obergenre);
+  const falsch = Object.values(stapelWahl).length, gesamt = d.lieder.length;
+  const zeile = x => {
+    const w = stapelWahl[x.lied_id], l = x.lied;
+    const chips = w ? `<div class="stattdessen"><div class="unter" style="margin-bottom:6px">Wohin stattdessen?</div><div class="chips">
+        ${geschwister.map(g => `<button class="chip${w.genre_id === g.id ? " haupt" : ""}" data-statt="${x.lied_id}" data-gid="${g.id}">${esc(g.name)}</button>`).join("")}
+        ${stapelOffen === x.lied_id ? andere.map(o => `<button class="chip${w.genre_id === o.id ? " haupt" : ""}" data-statt="${x.lied_id}" data-gid="${o.id}">${esc(o.name)}</button>`).join("")
+          : `<button class="chip neu" data-anders="${x.lied_id}">Anderes Obergenre</button>`}
+        <button class="chip${w.genre_id == null ? " haupt" : ""}" data-statt="${x.lied_id}" data-gid="">Weiß nicht</button></div></div>` : "";
+    return `<div class="stapellied${w ? " falsch" : ""}" data-lied="${x.lied_id}"><div class="stapelzeile">
+        <button class="knopf" data-hoer="${x.lied_id}" aria-label="${esc(liedName(l))} anhören"><i class="fa-regular fa-circle-play" style="margin:0"></i></button>
+        <div class="stext"><b>${esc(liedName(l))}</b><div class="unter">${x.stil && x.stil !== f.name ? `vermutlich ${esc(x.stil)}` : ""}${l.bpm ? `${x.stil && x.stil !== f.name ? " · " : ""}${l.bpm} BPM` : ""}</div></div>
+        <button class="knopf falschknopf${w ? " an" : ""}" data-falsch="${x.lied_id}" aria-pressed="${!!w}" aria-label="${esc(liedName(l))} ist nicht ${esc(f.name)}"><i class="fa-regular fa-circle-xmark"></i>Falsch</button>
+      </div>${chips}</div>`;
+  };
+  $("#stapel").innerHTML = `
+    <div class="stapelleiste">
+      <button class="zapp${zappIndex !== null ? " an" : ""}" id="zapp"><i class="fa-regular ${zappIndex !== null ? "fa-circle-pause" : "fa-circle-play"}"></i> ${zappIndex !== null ? "Stopp" : "Alle anspielen"}</button>
+      <button class="los" id="stapelOk"${gesamt ? "" : " disabled"}><i class="fa-regular fa-circle-check"></i> ${falsch ? `${gesamt - falsch} richtig, ${falsch} falsch` : "Alle richtig"}</button>
+    </div>
+    <div class="karte">
+      <div class="chips">${fams.map(x => `<button class="chip${x.id === f.id ? " haupt" : ""}" data-fam="${x.id}">${esc(x.name)}</button>`).join("")}</div>
+      <div class="famstatus"><i class="fa-regular ${f.sortiert ? "fa-circle-check" : "fa-hourglass-half"}"></i> ${esc(famStatus(f))}</div>
+      <details><summary><i class="fa-regular fa-circle-question"></i> Wie?</summary>
+        <div>Das Modell hält alle Lieder unten für <b>${esc(f.pfad)}</b>. Hör kurz rein, tippe nur die falschen an, dann „richtig“. Ein Stapel ersetzt 20 einzelne Bewertungen.</div>
+        <div style="margin-top:6px">${d.modus === "pruefen" ? "Diese Familie sortiert schon: jede Antwort zählt als Stichprobe. Erst wenn sie vorsichtig gerechnet ≥ 95 % trifft, wird verschoben."
+          : "Diese Familie sammelt noch Belege. Die Lieder sind zufällig gewählt – nicht die sichersten –, damit die Trefferquote ehrlich bleibt."}</div>
+        <div style="margin-top:6px">Der Feinstil bleibt offen; die Lieder landen im Ordner der Familie.</div></details>
+    </div>
+    <div class="karte">${gesamt ? d.lieder.map(zeile).join("") : '<div class="leer">Gerade keine passenden Lieder. Andere Familie wählen oder später wieder.</div>'}
+      ${gesamt ? `<div style="margin-top:10px"><button class="knopf" id="stapelNeu" style="width:100%"><i class="fa-regular fa-clone"></i>Anderer Stapel</button></div>` : ""}</div>`;
+  const st = $("#stapel");
+  st.querySelectorAll("[data-hoer]").forEach(b => b.onclick = () => { zappAus(); vorhoeren(b.dataset.hoer); });
+  zeigeVorhoer(vorhoer.paused ? "aus" : "spielt");
+  st.querySelectorAll("[data-fam]").forEach(b => b.onclick = () => {
+    stapelFam = +b.dataset.fam;
+    try { localStorage.setItem("stapelFam", stapelFam); } catch (e) {}
+    zappAus(); vorhoer.pause();
+    einmal("stapel", () => stapelZeigen(true));
+  });
+  st.querySelectorAll("[data-falsch]").forEach(b => b.onclick = () => {
+    const id = +b.dataset.falsch;
+    if (stapelWahl[id]) delete stapelWahl[id]; else stapelWahl[id] = {genre_id: null};
+    stapelZeichnen();
+  });
+  st.querySelectorAll("[data-statt]").forEach(b => b.onclick = () => {
+    stapelWahl[+b.dataset.statt] = {genre_id: b.dataset.gid ? +b.dataset.gid : null};
+    stapelZeichnen();
+  });
+  st.querySelectorAll("[data-anders]").forEach(b => b.onclick = () => { stapelOffen = +b.dataset.anders; stapelZeichnen(); });
+  $("#zapp").onclick = () => zappIndex !== null ? zappAus() : zappNaechstes(0);
+  if ($("#stapelNeu")) $("#stapelNeu").onclick = () => { zappAus(); vorhoer.pause(); einmal("stapel", () => stapelZeigen(true)); };
+  if ($("#stapelOk")) $("#stapelOk").onclick = () => einmal("stapelOk", stapelSpeichern);
+  if (zappIndex !== null) zappMarkieren();
+}
+async function stapelSpeichern() {
+  const d = stapelDaten, fam = stapelFam;
+  zappAus(); vorhoer.pause();
+  const lieder = d.lieder.map(x => stapelWahl[x.lied_id] ? {lied_id: x.lied_id, ok: false, genre_id: stapelWahl[x.lied_id].genre_id}
+                                                          : {lied_id: x.lied_id, ok: true});
+  const r = await post(`/api/stapel/${fam}`, {modus: d.modus, lieder});
+  const teile = [`${r.richtig} richtig`, r.falsch ? `${r.falsch} falsch` : "", r.offen ? `${r.offen} später` : ""].filter(Boolean);
+  melde(`Stapel gespeichert: ${teile.join(", ")}.`, "Rückgängig", () => einmal("stapelZurueck", async () => {
+    for (const id of [...r.rueck_ids].reverse()) await post("/api/rueckgaengig", {rueck_id: id});
+    melde("Stapel zurückgenommen.");
+    if (seite === "stapel") await stapelZeigen(true);
+  }), 10000, "fa-regular fa-circle-check");
+  await stapelZeigen(true);
+  window.scrollTo({top: 0});
+}
+// „Alle anspielen“: jedes Lied ~10 s, dann das nächste – wie Platten in der Kiste durchblättern
+const ZAPP_S = 10;
+let zappIndex = null, zappStart = 0;
+function zappMarkieren() {
+  document.querySelectorAll("#stapel .stapelzeile").forEach((z, i) => z.classList.toggle("spielt", i === zappIndex));
+  const z = document.querySelectorAll("#stapel .stapelzeile")[zappIndex];
+  if (z) z.scrollIntoView({block: "nearest", behavior: "smooth"});
+}
+function zappNaechstes(i) {
+  const lieder = stapelDaten?.lieder ?? [];
+  if (i >= lieder.length) { zappAus(); return; }
+  zappIndex = i; zappStart = null;
+  vorhoerId = null;  // vorhoeren() soll nie „pausieren“ statt starten
+  vorhoeren(lieder[i].lied_id);
+  const b = $("#zapp");
+  if (b) { b.classList.add("an"); b.innerHTML = '<i class="fa-regular fa-circle-pause"></i> Stopp'; }
+  zappMarkieren();
+}
+function zappAus() {
+  if (zappIndex === null) return;
+  zappIndex = null;
+  vorhoer.pause();
+  const b = $("#zapp");
+  if (b) { b.classList.remove("an"); b.innerHTML = '<i class="fa-regular fa-circle-play"></i> Alle anspielen'; }
+  document.querySelectorAll("#stapel .stapelzeile.spielt").forEach(z => z.classList.remove("spielt"));
+}
+vorhoer.addEventListener("timeupdate", () => {
+  if (zappIndex === null) return;
+  if (zappStart === null) zappStart = vorhoer.currentTime;
+  if (vorhoer.currentTime - zappStart >= ZAPP_S) zappNaechstes(zappIndex + 1);
+});
+vorhoer.addEventListener("ended", () => { if (zappIndex !== null) zappNaechstes(zappIndex + 1); });
 
 async function start() {
   fokus = (await api("/api/fokus").catch(() => ({genre_id: null}))).genre_id;
