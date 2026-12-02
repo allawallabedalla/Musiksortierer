@@ -220,6 +220,27 @@ def _baum(con):
     return teil, eltern
 
 
+def familie_von(teil, eltern):
+    """{genre: Familie} – die Ebene unter dem Obergenre, wenn sie Unter-Genres hat (Electronic → House → Deep House:
+    Familie House); sonst das Obergenre selbst (Hip Hop → Gangsta: Familie Hip Hop). Für „Stapel prüfen“."""
+    erg = {}
+    for g in teil:
+        kette, a, gesehen = [g], eltern.get(g), {g}
+        while a is not None and a in teil and a not in gesehen:
+            kette.append(a)
+            gesehen.add(a)
+            a = eltern.get(a)
+        wurzel = kette[-1]
+        unter = kette[-2] if len(kette) >= 2 else None
+        erg[g] = unter if unter is not None and len(teil.get(unter, ())) > 1 else wurzel
+    return erg
+
+
+def familien(teil, eltern):
+    """Alle Familien unter einem Obergenre (mit Unter-Genres), z. B. Electronic → House."""
+    return sorted({f for g, f in familie_von(teil, eltern).items() if eltern.get(f) is not None})
+
+
 def _stichproben(con, teil=None):
     """Je GEPRÜFTEM Genre: (richtig, gesamt). Richtig, wenn deine Wahl das Genre oder eines seiner
     Unter-Genres ist (ein Lied im Ordner „Hip Hop“, das du „Gangsta“ nennst, lag nicht falsch).
@@ -491,6 +512,12 @@ def trainieren(con=None, cv_erzwingen=False, trocken=False):
         summe = E[np.isin(y, list(teil[a]))].sum(0)
         ober_zentrum[a] = summe / (np.linalg.norm(summe) + 1e-9)
 
+    # Familie je Klasse und ihre Spalten: Wahrscheinlichkeit „irgendwo in dieser Familie“ (Stapel prüfen)
+    fam_von = familie_von(teil, eltern)
+    fam_spalten = {}
+    for j, g in enumerate(klassen):
+        fam_spalten.setdefault(fam_von.get(g, g), []).append(j)
+
     bewertet = {e["lied_id"] for e in alle_et}
     alle_fein = {**schwellen, **pruef_fein}
     alle_ober = {a: s[0] for a, s in {**ober, **pruef_ober}.items()}
@@ -503,6 +530,7 @@ def trainieren(con=None, cv_erzwingen=False, trocken=False):
         naehe = teil_x @ zentren.T
         p_ober = {a: P[:, sp].sum(1) for a, sp in ober_spalten.items()}
         n_ober = {a: teil_x @ z for a, z in ober_zentrum.items()}
+        p_fam = {f: P[:, sp].sum(1) for f, sp in fam_spalten.items()}
         top = np.argsort(-P, axis=1)[:, :2]
         def einordnen(k, j1, g1, fein, grob):
             """(auto, ober_id, ober_p) mit diesen Schwellen; selbst bewertete Lieder nie."""
@@ -531,7 +559,8 @@ def trainieren(con=None, cv_erzwingen=False, trocken=False):
                     pruef_id = g1
                 elif not a2 and o2 in pruef_ober:
                     pruef_id = o2
-            zeilen.append((lid, g1, p1, g2, p2, auto, jetzt, ober_id, ober_p, pruef_id))
+            fam = fam_von.get(g1, g1)
+            zeilen.append((lid, g1, p1, g2, p2, auto, jetzt, ober_id, ober_p, pruef_id, fam, float(p_fam[fam][k])))
 
     if trocken:
         auto_n = collections.Counter(z[1] for z in zeilen if z[5])
@@ -557,8 +586,8 @@ def trainieren(con=None, cv_erzwingen=False, trocken=False):
         if verwechselt is not None:
             con.execute("DELETE FROM verwechslungen")
             con.executemany("INSERT INTO verwechslungen VALUES (?,?,?,?)", verwechselt)
-        con.executemany("INSERT INTO vorhersagen(lied_id, genre_id, p, zweit_id, p2, auto, ts, ober_id, ober_p, pruef_id) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)", zeilen)
+        con.executemany("INSERT INTO vorhersagen(lied_id, genre_id, p, zweit_id, p2, auto, ts, ober_id, ober_p, pruef_id, "
+                        "ast_id, ast_p) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", zeilen)
         if cv_faellig:
             _info(con, "cv_bewertungen", len(et))
             _info(con, "cv_reif", json.dumps(reif))
@@ -711,6 +740,63 @@ def naechste(con, anzahl=3, ausschliessen=()):
         ergebnis.append({"lied_id": wahl, "grund": grund, "gruppe": gruppe_von.get(wahl, 0),
                          **({"pruef_id": pruef_von[wahl]} if grund == "stichprobe" and wahl in pruef_von else {})})
     return ergebnis
+
+
+def _stapel_modus(con, fid):
+    """„pruefen“: die Familie sortiert schon (Schwelle da) – der Stapel sind echte Stichproben aus ihrem Ordner.
+    „belegen“: noch keine Schwelle – der Stapel sammelt Bewertungen aus dem Bereich, den das Modell für sie hält."""
+    r = con.execute("SELECT ober_schwelle, pruef_ober_schwelle FROM modell_stand WHERE genre_id=?", (fid,)).fetchone()
+    return "pruefen" if r and (r[0] is not None or r[1] is not None) else "belegen"
+
+
+def stapel_uebersicht(con):
+    """Je Familie: Bewertungen im Teilbaum, Modus, wie viele Lieder ein Stapel ziehen kann, Stichproben-Stand."""
+    teil, eltern = _baum(con)
+    stich = _stichproben(con, teil)
+    bew = collections.Counter(g for (g,) in con.execute("SELECT genre_id FROM etiketten WHERE haupt=1"))
+    stand = {r["genre_id"]: r for r in con.execute("SELECT * FROM modell_stand")}
+    kand = {"belegen": dict(con.execute("SELECT ast_id, COUNT(*) FROM vorhersagen WHERE ast_p >= ? GROUP BY ast_id",
+                                        (config.STAPEL_AB,)).fetchall()),
+            "pruefen": dict(con.execute("SELECT g, COUNT(*) FROM (SELECT ober_id g FROM vorhersagen WHERE ober_id IS NOT NULL "
+                                        "UNION ALL SELECT pruef_id FROM vorhersagen WHERE pruef_id IS NOT NULL) GROUP BY g"))}
+    erg = []
+    for f in familien(teil, eltern):
+        modus = _stapel_modus(con, f)
+        ok, n = stich.get(f, (0, 0))
+        st = stand.get(f)
+        erg.append({"id": f, "modus": modus, "bewertet": sum(bew.get(g, 0) for g in teil[f]),
+                    "kandidaten": kand[modus].get(f, 0), "stichprobe_ok": ok, "stichprobe_n": n,
+                    "stichprobe_fehlt": stichproben_fehlen(ok, n) if modus == "pruefen" else None,
+                    "sortiert": bool(st and st["ober_schwelle"] is not None and st["belegt"]),
+                    "widerlegt": bool(st and st["widerlegt"])})
+    return erg
+
+
+def stapel(con, fid, anzahl=None):
+    """Ein Stapel ähnlicher Lieder für Familie fid: zufällig aus dem Bereich, der geprüft werden soll (zufällig, nicht
+    die sichersten zuerst – sonst sähe die Quote besser aus als im ganzen Ordner). Wie beim Bewerten: keine schon
+    bewerteten, keine gerade übersprungenen, von Duplikaten nur die beste Fassung, je Aufnahme nur ein Lied."""
+    anzahl = anzahl or config.STAPEL_GROESSE
+    modus = _stapel_modus(con, fid)
+    bewertet = {r[0] for r in con.execute("SELECT DISTINCT lied_id FROM etiketten")}
+    uebersprungen = {r[0] for r in con.execute("SELECT lied_id FROM uebersprungen WHERE ts > ?",
+                                                (time.time() - config.SPAETER_TAGE * 86400,))}
+    familie, nur_kopie = duplikate.kopien(con)
+    gesehen = {familie[l] for l in bewertet if l in familie}
+    if modus == "pruefen":
+        sql, werte = "(v.ober_id=? OR v.pruef_id=?)", (fid, fid)
+    else:
+        sql, werte = "v.ast_id=? AND v.ast_p>=?", (fid, config.STAPEL_AB)
+    erg = []
+    for lid, g, p in con.execute(f"SELECT v.lied_id, v.genre_id, v.ast_p FROM vorhersagen v JOIN lieder l ON l.id=v.lied_id "
+                                 f"AND l.status='analysiert' WHERE {sql} ORDER BY random() LIMIT 3000", werte):
+        if lid in bewertet or lid in uebersprungen or lid in nur_kopie or familie.get(lid, -lid) in gesehen:
+            continue
+        gesehen.add(familie.get(lid, -lid))
+        erg.append({"lied_id": lid, "genre_id": g, "p": p})
+        if len(erg) >= anzahl:
+            break
+    return {"familie": fid, "modus": modus, "lieder": erg}
 
 
 def fokus_lesen(con):

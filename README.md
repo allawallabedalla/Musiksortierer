@@ -16,6 +16,9 @@ blind gegenprüft. Bis dahin wird nichts verschoben.
 - **Bewerten-App**: Ausschnitt anhören, Genre wählen, Zurück-Knopf, Favoriten-Stern, Rückmeldung bei Stichproben
 - **Eigener Genre-Baum** mit Obergenres: sind Unter-Genres noch nicht unterscheidbar, wird erst grob einsortiert
 - **Aktives Lernen**: die App legt die Lieder vor, deren Bewertung am meisten bringt
+- **Stapel prüfen**: ~20 Lieder, die das Modell in dieselbe Familie legt (z. B. Electronic › House), nacheinander
+  anspielen und nur die falschen antippen. Ohne Schwelle sammelt das Belege (zufällig gezogen, nicht die sichersten),
+  sortiert die Familie schon, zählt jede Antwort als Stichprobe. Familie = Ebene unter dem Obergenre mit Unter-Genres
 - **Duplikate**: Chromaprint-Fingerabdrücke, mehrstufige Automatik (bitgleich, gleiche Aufnahme in anderer Qualität,
   [AcoustID](https://acoustid.org)-Abgleich, aus den eigenen Entscheidungen gelernt), falsche FLACs („aus MP3“) erkennen
 - **Papierkorb** statt Löschen: 30 Tage, Datei für Datei zurückholbar
