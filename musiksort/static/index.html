@@ -1340,8 +1340,8 @@ async function stapelSpeichern() {
   await stapelZeigen(true);
   window.scrollTo({top: 0});
 }
-// „Alle anspielen“: jedes Lied ~10 s, dann das nächste – wie Platten in der Kiste durchblättern
-const ZAPP_S = 10;
+// „Alle anspielen“: jedes Lied ~4 s, dann das nächste – wie Platten in der Kiste durchblättern (Nutzer: 4 s reichen)
+const ZAPP_S = 4;
 let zappIndex = null, zappStart = 0;
 function zappMarkieren() {
   document.querySelectorAll("#stapel .stapelzeile").forEach((z, i) => z.classList.toggle("spielt", i === zappIndex));
